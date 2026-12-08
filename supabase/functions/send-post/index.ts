@@ -1,3 +1,4 @@
+// Mega Links BR · Edge Function "send-post" v70 — cupons ate 6/dia + rodizio de lojas (28/11)
 // Mega Links BR · Edge Function "send-post" v34 — link nativo do ML no disparo (25/09)
 // v34: produto do Mercado Livre sai com o link nativo meli.la (endpoint do
 //      painel de Afiliados, cookie profiles.ml_session_cookie + Etiqueta ML do
@@ -655,7 +656,11 @@ const SLOTS_CUPOM: Record<number, number[]> = {
   1: [10 * 60],
   2: [10 * 60, 18 * 60],
   3: [10 * 60, 14 * 60, 19 * 60],
+  4: [10 * 60, 13 * 60, 16 * 60, 19 * 60],
+  5: [10 * 60, 12 * 60, 14 * 60, 17 * 60, 20 * 60],
+  6: [10 * 60, 12 * 60, 14 * 60, 16 * 60, 18 * 60, 20 * 60],
 };
+const MAX_CUPOM_DIA = 6;
 
 // v33: link de afiliado do cupom por loja. SEM credencial da loja devolve null
 // e o cupom NAO sai — cupom com link sem comissao e propaganda de graca.
@@ -987,21 +992,38 @@ Deno.serve(async (req: Request) => {
           .eq("niche_group_id", group.id).eq("capture_day", todayBR)
           .in("status", ["approved", "sent"])
           .order("created_at", { ascending: false });
-        const aprovado = (cuponsHoje ?? []).find((c: any) => c.status === "approved");
-        if (aprovado) {
-          const { data: cfg } = await sb.from("coupon_settings")
-            .select("active, image_url, per_day")
-            .eq("user_id", group.user_id).eq("store", aprovado.store).maybeSingle();
-          const enviadosHoje = (cuponsHoje ?? []).filter((c: any) => c.status === "sent").length;
-          const slots = SLOTS_CUPOM[Math.min(3, Math.max(1, Number(cfg?.per_day ?? 1)))] ?? [];
+        // v70 (28/11, pedido do Erico): ate 6 cupons/dia e RODIZIO DE LOJAS.
+        // Horarios = maior per_day entre as lojas ativas do dono (com imagem).
+        // Candidato = loja com MENOS cupons enviados hoje neste grupo (empate:
+        // o capturado mais recente), respeitando o per_day de cada loja.
+        const lista = cuponsHoje ?? [];
+        if (lista.some((c: any) => c.status === "approved")) {
+          const { data: cfgs } = await sb.from("coupon_settings")
+            .select("store, active, image_url, per_day")
+            .eq("user_id", group.user_id);
+          const cfgPorLoja: Record<string, any> = {};
+          for (const c of cfgs ?? []) if (c?.active && c?.image_url) cfgPorLoja[c.store] = c;
+          const perDia = (c: any) => Math.min(MAX_CUPOM_DIA, Math.max(1, Number(c?.per_day ?? 1)));
+          const lojasAtivas = Object.values(cfgPorLoja);
+          const maxDia = lojasAtivas.length ? Math.max(...lojasAtivas.map(perDia)) : 0;
+          const slots = SLOTS_CUPOM[maxDia] ?? [];
+          const enviadosHoje = lista.filter((c: any) => c.status === "sent").length;
           const devidos = slots.filter((m) => brMinutos >= m).length;
-          if (cfg?.active && cfg.image_url && enviadosHoje < devidos) {
-            const link = await linkAfiliadoCupom(sb, group.user_id, aprovado.store, aprovado.campaign_url, credsMap);
-            if (link) {
-              cupomEscolhido = { id: aprovado.id, texto: montarTextoCupom(aprovado, link), imagem: cfg.image_url };
-            } else {
+          if (enviadosHoje < devidos) {
+            const enviadosPorLoja: Record<string, number> = {};
+            for (const c of lista) if (c.status === "sent") enviadosPorLoja[c.store] = (enviadosPorLoja[c.store] ?? 0) + 1;
+            const candidatos = lista
+              .filter((c: any) => c.status === "approved" && cfgPorLoja[c.store]
+                && (enviadosPorLoja[c.store] ?? 0) < perDia(cfgPorLoja[c.store]))
+              .sort((x: any, y: any) => (enviadosPorLoja[x.store] ?? 0) - (enviadosPorLoja[y.store] ?? 0));
+            for (const aprovado of candidatos) {
+              const link = await linkAfiliadoCupom(sb, group.user_id, aprovado.store, aprovado.campaign_url, credsMap);
+              if (link) {
+                cupomEscolhido = { id: aprovado.id, texto: montarTextoCupom(aprovado, link), imagem: cfgPorLoja[aprovado.store].image_url };
+                break;
+              }
               await sb.from("coupon_captures").update({ error: `nao consegui gerar o seu link de afiliado da ${LOJA_LABEL[aprovado.store] || aprovado.store} (confira os dados em Config Afiliados) — tento de novo na proxima rodada` }).eq("id", aprovado.id);
-              console.warn(`[CUPOM] grupo=${group.id} cupom=${aprovado.id} sem link nativo — nao enviado`);
+              console.warn(`[CUPOM] grupo=${group.id} cupom=${aprovado.id} sem link de afiliado — tentando a proxima loja`);
             }
           }
         }
