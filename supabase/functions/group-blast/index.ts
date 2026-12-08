@@ -1,3 +1,9 @@
+// Mega Links BR · Edge Function "group-blast" v11 — Mercado Livre so com meli.la (08/12)
+// v11: mesma regra do send-post v71. Clausula 1.8 dos termos do Programa de
+//      Afiliados do ML proibe encurtador e link editado. Produto de ML sai so
+//      com o meli.la oficial (cookie + Etiqueta ML do dono), "cru", nunca no
+//      /r/ e nunca com matt_* colado. Sem meli.la, o produto fica de fora do
+//      disparo e aparece em produtos_com_erro com o motivo.
 // Mega Links BR · Edge Function "group-blast" v10 — Sub-ID da Shopee (17/09)
 // v10: o link nativo da Shopee do Disparo Manual passa a sair carimbado com o
 //      sub_id quando o usuario tem rotulo cadastrado (Config Afiliados ->
@@ -195,6 +201,67 @@ function ehLinkNativoShopee(url: string): boolean {
     const u = new URL(url);
     return u.hostname.replace(/^www\./, "") === "s.shopee.com.br" && !u.pathname.startsWith("/an_redir");
   } catch { return false; }
+}
+
+// v11: link oficial do Mercado Livre (meli.la) — copia literal do send-post
+// v34/v71 (padrao do projeto: copiado, nao importado). Clausula 1.8 dos termos
+// do Programa de Afiliados do ML proibe encurtador e link editado; produto de
+// ML so sai com o meli.la gerado pelo proprio ML, "cru". Nunca lanca: null =
+// o produto de ML fica de fora do disparo, com o motivo.
+const ML_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+async function csrfTokenML(url: string, cookieHeader: string): Promise<string> {
+  const m = cookieHeader.match(/(?:^|;\s*)_csrf=([^;]+)/);
+  if (m) { try { return decodeURIComponent(m[1]); } catch { return m[1]; } }
+  try {
+    const r = await fetchWithTimeout(url, { headers: { cookie: cookieHeader, "user-agent": ML_UA } }, 10000);
+    if (r.ok) {
+      const html = await r.text();
+      const mm = html.match(/"csrfToken"\s*:\s*"([^"]+)"/) || html.match(/csrf[-_]?token["']?\s*[:=]\s*["']([^"']+)["']/i);
+      if (mm) return mm[1];
+    }
+  } catch { /* segue sem token */ }
+  return "";
+}
+function urlLimpaML(url: string): string {
+  try {
+    const u = new URL(url.split("#")[0].split("%23")[0]);
+    for (const k of [...u.searchParams.keys()]) if (/^matt_/i.test(k)) u.searchParams.delete(k);
+    return u.toString();
+  } catch { return url; }
+}
+function ehLinkNativoML(url: string): boolean {
+  try { return new URL(url).hostname === "meli.la"; } catch { return false; }
+}
+async function gerarLinkNativoML(url: string, cookieHeader: string, tag: string): Promise<string | null> {
+  if (!cookieHeader || !tag || !url) return null;
+  try {
+    const alvo = urlLimpaML(url);
+    const csrf = await csrfTokenML(alvo, cookieHeader);
+    const r = await fetchWithTimeout("https://www.mercadolivre.com.br/affiliate-program/api/v2/stripe/user/links", {
+      method: "POST",
+      headers: {
+        "accept": "application/json, text/plain, */*",
+        "content-type": "application/json",
+        "x-csrf-token": csrf,
+        "cookie": cookieHeader,
+        "referer": alvo,
+        "origin": "https://produto.mercadolivre.com.br",
+        "user-agent": ML_UA,
+      },
+      body: JSON.stringify({ url: alvo, tag }),
+    }, 12000);
+    if (!r.ok) {
+      const corpo = await r.text().catch(() => "");
+      console.warn(`[ML][link-nativo] HTTP ${r.status}: ${corpo.slice(0, 200)}`);
+      return null;
+    }
+    const d = await r.json();
+    const link = typeof d?.short_url === "string" ? d.short_url : "";
+    return ehLinkNativoML(link) ? link : null;
+  } catch (e) {
+    console.warn(`[ML][link-nativo] falhou: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
 }
 
 // v8: previa propria (og_title/og_description/og_image) montada a partir do
@@ -452,13 +519,36 @@ Deno.serve(async (req: Request) => {
   let totalSent = 0, totalFailed = 0;
   const phoneClean = instance?.phone ? instance.phone.replace(/\D/g, "") : "";
   const perProdutoErros: { produto: string; erros: string[] }[] = [];
+  // v11: cookie do ML lido uma vez; depois da 1a falha de meli.la os demais
+  // produtos de ML sao pulados sem nova chamada (cookie vencido falha igual).
+  let mlCookieDono: string | null = null;
+  let mlOficialPossivel = true;
 
   for (const product of products) {
     // 1º regenera a afiliação com as credenciais ATUAIS (tenta o link nativo da
     // Shopee primeiro), 2º encurta com o user_id do logado — exceto quando já é
     // o link nativo, que sai "cru", sem passar pelo encurtador próprio.
-    const linkPreEncurtamento = await linkFinalDoProduto(product, credsMap);
-    const linkFinal = ehLinkNativoShopee(linkPreEncurtamento) ? linkPreEncurtamento : await encurtarLink(sb, userId, linkPreEncurtamento, montarOg(product));
+    // v11: Mercado Livre so com o meli.la oficial, "cru" — sem ele o produto
+    // fica de fora deste disparo, com o motivo em produtos_com_erro.
+    let linkFinal = "";
+    if (product.source === "mercado_livre") {
+      if (mlCookieDono === null) {
+        const { data: prof } = await sb.from("profiles").select("ml_session_cookie").eq("id", userId).maybeSingle();
+        mlCookieDono = String(prof?.ml_session_cookie || "").trim();
+      }
+      const tag = String(credsMap["mercado_livre"]?.["Etiqueta ML"] || "").trim();
+      const original = String(product.original_url || product.affiliate_url || "");
+      const nativo = mlOficialPossivel && mlCookieDono && tag && original ? await gerarLinkNativoML(original, mlCookieDono, tag) : null;
+      if (!nativo) {
+        mlOficialPossivel = false;
+        perProdutoErros.push({ produto: product.title, erros: ["Mercado Livre: não consegui gerar o link oficial (meli.la) — atualize o cookie e a Etiqueta ML em Config Afiliados. Produto não enviado: o ML não paga comissão de link encurtado ou montado à mão."] });
+        continue;
+      }
+      linkFinal = nativo;
+    } else {
+      const linkPreEncurtamento = await linkFinalDoProduto(product, credsMap);
+      linkFinal = ehLinkNativoShopee(linkPreEncurtamento) ? linkPreEncurtamento : await encurtarLink(sb, userId, linkPreEncurtamento, montarOg(product));
+    }
     const msg = montarMsg(product, linkFinal);
     let sent = 0, failed = 0;
     const errosProduto: string[] = [];

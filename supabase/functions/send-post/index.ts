@@ -1,3 +1,15 @@
+// Mega Links BR · Edge Function "send-post" v71 — Mercado Livre so com link oficial meli.la (08/12)
+// v71: termos do Programa de Afiliados do ML, clausula 1.8: "nao podera utilizar
+//      qualquer servico de corte 'shorteners', edicao ou modificacao dos Links
+//      Especiais". MEDIDO em 08/12: os 1.109 links de ML ja gerados pela
+//      plataforma passaram pelo /r/ proprio; 703 eram URL longa com matt_*
+//      colado a mao. Agora: produto de ML so sai com o meli.la gerado pelo
+//      proprio ML, e "cru" (nunca no /r/). Sem cookie/Etiqueta, cookie vencido
+//      ou item recusado, o produto de ML e PULADO no rodizio (o proximo da
+//      fila sai) — nunca mais link montado a mao. Cupom de ML idem: meli.la ou
+//      nao sai. Depois da 1a falha de meli.la na rodada, os demais itens de ML
+//      do mesmo grupo sao pulados sem nova chamada (cookie vencido falha igual).
+// Mega Links BR · Edge Function "send-post" v70 — cupons ate 6/dia + rodizio de lojas (28/11)
 // Mega Links BR · Edge Function "send-post" v34 — link nativo do ML no disparo (25/09)
 // v34: produto do Mercado Livre sai com o link nativo meli.la (endpoint do
 //      painel de Afiliados, cookie profiles.ml_session_cookie + Etiqueta ML do
@@ -655,7 +667,11 @@ const SLOTS_CUPOM: Record<number, number[]> = {
   1: [10 * 60],
   2: [10 * 60, 18 * 60],
   3: [10 * 60, 14 * 60, 19 * 60],
+  4: [10 * 60, 13 * 60, 16 * 60, 19 * 60],
+  5: [10 * 60, 12 * 60, 14 * 60, 17 * 60, 20 * 60],
+  6: [10 * 60, 12 * 60, 14 * 60, 16 * 60, 18 * 60, 20 * 60],
 };
+const MAX_CUPOM_DIA = 6;
 
 // v33: link de afiliado do cupom por loja. SEM credencial da loja devolve null
 // e o cupom NAO sai — cupom com link sem comissao e propaganda de graca.
@@ -675,10 +691,18 @@ async function linkAfiliadoCupom(sb: any, userId: string, store: string, url: st
     const rot = limparSubId(cred["Sub-ID"]);
     return await shopeeShortLinkComSubId(url, appId, appSecret, rot ? [rot, "cupom"] : ["cupom"]);
   }
+  if (store === "mercado_livre") {
+    // v71: so o link oficial (meli.la), "cru". Clausula 1.8 dos termos do ML
+    // proibe encurtador e link editado — matt_* colado + /r/ era as duas coisas.
+    const tag = String(cred["Etiqueta ML"] || "").trim();
+    if (!tag) return null;
+    const { data: prof } = await sb.from("profiles").select("ml_session_cookie").eq("id", userId).maybeSingle();
+    const cookie = String(prof?.ml_session_cookie || "").trim();
+    if (!cookie) return null;
+    return await gerarLinkNativoML(url, cookie, tag);
+  }
   if (store === "amazon") {
     if (!String(cred["ID de Associado"] || "").trim()) return null;
-  } else if (store === "mercado_livre") {
-    if (!String(cred["matt_tool ID"] || "").trim() && !String(cred["Etiqueta ML"] || "").trim()) return null;
   } else {
     return null;
   }
@@ -987,21 +1011,38 @@ Deno.serve(async (req: Request) => {
           .eq("niche_group_id", group.id).eq("capture_day", todayBR)
           .in("status", ["approved", "sent"])
           .order("created_at", { ascending: false });
-        const aprovado = (cuponsHoje ?? []).find((c: any) => c.status === "approved");
-        if (aprovado) {
-          const { data: cfg } = await sb.from("coupon_settings")
-            .select("active, image_url, per_day")
-            .eq("user_id", group.user_id).eq("store", aprovado.store).maybeSingle();
-          const enviadosHoje = (cuponsHoje ?? []).filter((c: any) => c.status === "sent").length;
-          const slots = SLOTS_CUPOM[Math.min(3, Math.max(1, Number(cfg?.per_day ?? 1)))] ?? [];
+        // v70 (28/11, pedido do Erico): ate 6 cupons/dia e RODIZIO DE LOJAS.
+        // Horarios = maior per_day entre as lojas ativas do dono (com imagem).
+        // Candidato = loja com MENOS cupons enviados hoje neste grupo (empate:
+        // o capturado mais recente), respeitando o per_day de cada loja.
+        const lista = cuponsHoje ?? [];
+        if (lista.some((c: any) => c.status === "approved")) {
+          const { data: cfgs } = await sb.from("coupon_settings")
+            .select("store, active, image_url, per_day")
+            .eq("user_id", group.user_id);
+          const cfgPorLoja: Record<string, any> = {};
+          for (const c of cfgs ?? []) if (c?.active && c?.image_url) cfgPorLoja[c.store] = c;
+          const perDia = (c: any) => Math.min(MAX_CUPOM_DIA, Math.max(1, Number(c?.per_day ?? 1)));
+          const lojasAtivas = Object.values(cfgPorLoja);
+          const maxDia = lojasAtivas.length ? Math.max(...lojasAtivas.map(perDia)) : 0;
+          const slots = SLOTS_CUPOM[maxDia] ?? [];
+          const enviadosHoje = lista.filter((c: any) => c.status === "sent").length;
           const devidos = slots.filter((m) => brMinutos >= m).length;
-          if (cfg?.active && cfg.image_url && enviadosHoje < devidos) {
-            const link = await linkAfiliadoCupom(sb, group.user_id, aprovado.store, aprovado.campaign_url, credsMap);
-            if (link) {
-              cupomEscolhido = { id: aprovado.id, texto: montarTextoCupom(aprovado, link), imagem: cfg.image_url };
-            } else {
+          if (enviadosHoje < devidos) {
+            const enviadosPorLoja: Record<string, number> = {};
+            for (const c of lista) if (c.status === "sent") enviadosPorLoja[c.store] = (enviadosPorLoja[c.store] ?? 0) + 1;
+            const candidatos = lista
+              .filter((c: any) => c.status === "approved" && cfgPorLoja[c.store]
+                && (enviadosPorLoja[c.store] ?? 0) < perDia(cfgPorLoja[c.store]))
+              .sort((x: any, y: any) => (enviadosPorLoja[x.store] ?? 0) - (enviadosPorLoja[y.store] ?? 0));
+            for (const aprovado of candidatos) {
+              const link = await linkAfiliadoCupom(sb, group.user_id, aprovado.store, aprovado.campaign_url, credsMap);
+              if (link) {
+                cupomEscolhido = { id: aprovado.id, texto: montarTextoCupom(aprovado, link), imagem: cfgPorLoja[aprovado.store].image_url };
+                break;
+              }
               await sb.from("coupon_captures").update({ error: `nao consegui gerar o seu link de afiliado da ${LOJA_LABEL[aprovado.store] || aprovado.store} (confira os dados em Config Afiliados) — tento de novo na proxima rodada` }).eq("id", aprovado.id);
-              console.warn(`[CUPOM] grupo=${group.id} cupom=${aprovado.id} sem link nativo — nao enviado`);
+              console.warn(`[CUPOM] grupo=${group.id} cupom=${aprovado.id} sem link de afiliado — tentando a proxima loja`);
             }
           }
         }
@@ -1040,6 +1081,9 @@ Deno.serve(async (req: Request) => {
     let nextCursor = inicio;
     let msg = "";
     let bloqueadoPorCredencial = false, puladoPorRepeticao = 0;
+    // v71: estado do link oficial do ML neste grupo (null = ainda nao conferido).
+    let mlOficialPossivel: boolean | null = null, mlCookieGrupo = "", mlTagGrupo = "";
+    let mlSemLinkOficial = 0, linkMlOficial = "";
 
     if (extraEscolhido) {
       // Extra nao consome produto nem anda o cursor -- so ocupa a vaga desta
@@ -1067,6 +1111,27 @@ Deno.serve(async (req: Request) => {
           bloqueadoPorCredencial = true; totalBlocked++; continue;
         }
         if (postadosHoje.has(candidato.id)) { puladoPorRepeticao++; totalRepetidos++; continue; }
+        // v71: Mercado Livre so entra com o meli.la oficial ja gerado. Gera
+        // AQUI, na escolha, para poder pular para o proximo produto quando nao
+        // sai — ficar parado no item de ML travaria o grupo inteiro.
+        if (src === "mercado_livre") {
+          if (mlOficialPossivel === null) {
+            const { data: prof } = await sb.from("profiles").select("ml_session_cookie").eq("id", group.user_id).maybeSingle();
+            mlCookieGrupo = String(prof?.ml_session_cookie || "").trim();
+            mlTagGrupo = String(credsMap["mercado_livre"]?.["Etiqueta ML"] || "").trim();
+            mlOficialPossivel = !!(mlCookieGrupo && mlTagGrupo);
+          }
+          const original = String(candidato.original_url || candidato.affiliate_url || "");
+          const nativo = mlOficialPossivel && original ? await gerarLinkNativoML(original, mlCookieGrupo, mlTagGrupo) : null;
+          if (!nativo) {
+            // Cookie vencido falha igual para todos os itens: nao insiste.
+            mlOficialPossivel = false;
+            mlSemLinkOficial++; totalBlocked++;
+            console.warn(`[ML][sem-link-oficial] grupo=${group.id} produto=${candidato.id} — pulado (sem cookie/Etiqueta ML, cookie vencido ou item recusado pelo ML)`);
+            continue;
+          }
+          linkMlOficial = nativo;
+        }
         cursor = idx; product = candidato; break;
       }
 
@@ -1076,7 +1141,9 @@ Deno.serve(async (req: Request) => {
         // consertar. Lista que acabou (loop desligado) ou dia ja cumprido (nao
         // repetir) nao sao falha de ninguem -- ficam quietos, como o gate de
         // horario ja fica.
-        if (bloqueadoPorCredencial) {
+        if (mlSemLinkOficial > 0 && !bloqueadoPorCredencial) {
+          await sb.from("scheduled_posts").insert({ user_id:group.user_id, group_id:group.id, product_id:products[0].id, status:"failed", scheduled_for:now.toISOString(), sent_at:null, is_manual:false, error:"Mercado Livre: não consegui gerar o link oficial (meli.la). Atualize o cookie e a Etiqueta ML em Config Afiliados — o ML não paga comissão de link encurtado ou montado à mão." });
+        } else if (bloqueadoPorCredencial) {
           await sb.from("scheduled_posts").insert({ user_id:group.user_id, group_id:group.id, product_id:products[0].id, status:"failed", scheduled_for:now.toISOString(), sent_at:null, is_manual:false, error:"Nenhum produto pôde ser postado: configure suas credenciais." });
         } else if (puladoPorRepeticao > 0) {
           console.log(`[NAO-REPETIR] grupo=${group.id} todos os ${puladoPorRepeticao} produtos elegiveis ja sairam hoje`);
@@ -1092,14 +1159,14 @@ Deno.serve(async (req: Request) => {
       // 1º regenera a afiliação com as credenciais ATUAIS (tenta o link nativo da
       // Shopee primeiro), 2º encurta com o user_id do dono — exceto quando já é o
       // link nativo, que sai "cru", sem passar pelo encurtador próprio.
-      // v34: cookie do ML so e lido quando o produto da vez e de ML.
-      let mlCookie = "";
-      if (product.source === "mercado_livre" && credsMap["mercado_livre"]) {
-        const { data: prof } = await sb.from("profiles").select("ml_session_cookie").eq("id", group.user_id).maybeSingle();
-        mlCookie = String(prof?.ml_session_cookie || "").trim();
+      // v71: ML chega aqui so com o meli.la oficial ja gerado na escolha, e sai
+      // "cru". Nunca passa pelo linkFinalDoProduto (matt_*) nem pelo /r/.
+      if (product.source === "mercado_livre") {
+        product.affiliate_url = linkMlOficial;
+      } else {
+        const linkFinal = await linkFinalDoProduto(product, credsMap);
+        product.affiliate_url = ehLinkNativoLoja(linkFinal) ? linkFinal : await encurtarLink(sb, group.user_id, linkFinal, montarOg(product));
       }
-      const linkFinal = await linkFinalDoProduto(product, credsMap, mlCookie);
-      product.affiliate_url = ehLinkNativoLoja(linkFinal) ? linkFinal : await encurtarLink(sb, group.user_id, linkFinal, montarOg(product));
       msg = montarTexto(product);
     }
     let groupSent = 0, groupFailed = 0;
