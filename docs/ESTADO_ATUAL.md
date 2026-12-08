@@ -5,7 +5,7 @@
 > Este arquivo é a **única fonte de verdade** do projeto. Ele vive em
 > `docs/ESTADO_ATUAL.md` no repo `rocketdesignbh-dot/megalinksbr`.
 >
-> **REVISÃO 168 — 27/11/2026.** Se o número aqui não for o mais alto que você
+> **REVISÃO 169 — 08/12/2026.** Se o número aqui não for o mais alto que você
 > conhece, ou se a data parecer velha, **você está lendo cópia em cache.** Pare e
 > releia direito. Toda sessão que edita este arquivo incrementa a revisão.
 >
@@ -1732,6 +1732,14 @@ abaixo — cada linha ali tem o detalhe técnico.
 ---
 
 ## Última alteração
+
+**REVISÃO 169 — 08/12/2026 — Mercado Livre só com o link oficial `meli.la` (comissões recusadas pelo ML). `send-post` v71 e `group-blast` v11 codados (deploy pendente nesta revisão — ver PR `fix/ml-link-oficial`). Painel: ML nunca passa por encurtador nem recebe `matt_*` montado à mão.**
+
+1. **Causa (pedido do Érico: "por que o ML está recusando as comissões").** Termos do Programa de Afiliados do ML (ajuda/30228): **1.8** proíbe "qualquer serviço de corte 'shorteners', edição ou modificação dos Links Especiais"; **1.6** Link Especial é só o que o ML gera; **1.3** só paga venda de mídia cadastrada; **3.1.2(c)** não paga com uso indevido de softwares/APIs/robôs. Página "vendas recusadas" (ajuda/43111): conta vinculada, publicidade não permitida, afiliado suspenso, outros motivos. MEDIDO em 08/12: **todos os 1.109 links de ML da plataforma (06/06→08/11) passaram pelo `/r/` próprio** — 703 URL longa + `matt_*` colado à mão (132 cliques), 362 `meli.la` embrulhado no `/r/` (26 cliques), 44 sem afiliação. Só 2 dos 5 usuários com credencial de ML têm `ml_session_cookie` (sem ele o `meli.la` não sai). Não confirmado: o motivo exibido no painel de afiliado de cada usuário (sem acesso).
+2. **Conserto.** `send-post` v71: produto de ML só é escolhido no rodízio se o `meli.la` sair na hora; sem ele (sem cookie/Etiqueta, cookie vencido, item recusado) o produto é pulado e o próximo da fila sai; 1ª falha da rodada desliga o ML do grupo naquela rodada (sem nova chamada); só-ML-sem-link grava `scheduled_posts.failed` com motivo próprio. Cupom de ML: `meli.la` ou não sai. `group-blast` v11: mesma regra, produto de ML sem `meli.la` vai para `produtos_com_erro`. Painel: `ehLinkMercadoLivre` trava `mlEncurtarLink`/`encurtarLinkFinal` (todos os 8+ pontos); `prGerarLinkAfil` não cola mais `matt_*`; Link Rápido recusa entregar link de ML sem `meli.la`; Postar Agora avisa quando o link de ML não é o oficial; tela de credenciais do ML ganhou o quadro com as regras (link oficial, mídias cadastradas, compras de conhecidos). ⚠️ Consequência: usuários sem cookie do ML deixam de postar ML até cadastrarem o cookie; cliques de ML deixam de aparecer nos relatórios internos (vão direto ao ML). Risco remanescente: o `meli.la` é gerado pelo endpoint interno do painel do ML com o cookie do usuário (cláusula 3.1.2c, APIs) — não há API pública de geração de link.
+3. **Repo atrás da produção (P128 de novo).** `send-post` v70 ("cupons até 6/dia + rodízio de lojas", deploy de 28/11) e a migração `20261128150000_cupons_6_por_dia.sql` estavam no ar e só existiam no checkout local, sem commit. Commitados nesta revisão (conferido: deploy 70 = arquivo). O painel de Cupons ainda oferece só 1–3 por dia (a migração já aceita 1–6).
+
+---
 
 **REVISÃO 168 — 27/11/2026 — Limite diário da fonte de clone: "Ilimitado" ou 1 a 999 (pedido do Érico). `clone-ingest` v36 NO AR (deploy 36, `verify_jwt:false`, conferida byte a byte contra o repo), migração `clone_sources_teto_ilimitado` aplicada. Painel: PR `feat/teto-ilimitado-fonte`. Diagnósticos do dia (ML parado desde 08/11, Ana Luiza, cupons) abaixo.**
 

@@ -4937,6 +4937,12 @@ function mlAbrirOAuth(l,li,con,saved){
       <div style="color:var(--mut);font-size:12px">User ID ML: <code>${saved.ml_user_id||"—"}</code></div>
       <div style="color:var(--mut);font-size:12px;margin-top:2px">Token: ${saved.token_obtained_at?new Date(saved.token_obtained_at).toLocaleString("pt-BR"):"—"}</div>
     </div>`:""}
+        <div class="alert r" style="font-size:12px;margin-bottom:12px">
+      <div><strong>⚠️ Regras do Mercado Livre para pagar comissão</strong> (REVISÃO 169 — termos do Programa de Afiliados):<br>
+      • O ML só paga pelo <strong>link oficial que ele mesmo gera (meli.la)</strong>. Link encurtado ou montado à mão tem a comissão recusada (cláusula 1.8). Por isso a Mega Links só posta ML com o <strong>cookie do ML</strong> + <strong>Etiqueta ML</strong> preenchidos — sem eles, os produtos do ML ficam de fora dos disparos.<br>
+      • Cadastre <strong>seus grupos de WhatsApp/Telegram como mídia</strong> no painel de Afiliados do ML. Venda vinda de canal não cadastrado não é paga (cláusula 1.3).<br>
+      • Compras suas, de contas ligadas a você ou de pessoas do seu convívio são recusadas.</div>
+    </div>
         <div class="alert y" style="font-size:12px;margin-bottom:12px">
       <div><strong>Onde encontrar esses dois valores:</strong> no Mercado Livre, passe o mouse no seu nome → <strong>Afiliados</strong> → <strong>Gerador de Links</strong> e gere um link de qualquer produto. Na URL gerada, copie o número depois de <code>matt_tool=</code> (é o "matt_tool ID") e o texto depois de <code>matt_word=</code> (é a "Etiqueta ML"). Esses dois campos são opcionais, mas sem eles suas vendas do ML não ficam corretamente atribuídas à sua conta de afiliado.</div>
     </div>
@@ -9974,11 +9980,13 @@ function prGerarLinkAfil(link,loja){
     const u=new URL(link);
     // Mercado Livre: tracker
     if(loja==="Mercado Livre"){
+      // REVISÃO 169 — não monta mais link de ML à mão (matt_* colado). A
+      // cláusula 1.8 dos termos do ML proíbe "edição ou modificação" do Link
+      // Especial; o único link aceito é o meli.la que o próprio ML gera
+      // (product-search modo link_nativo, com cookie + Etiqueta ML). Aqui só
+      // limpa a URL; quem chama avisa que o link oficial não saiu.
       const cleanLink=link.split("#")[0].split("%23")[0];
-      const mattTool=(cred["matt_tool ID"]||"").trim();
-      const etiqueta=(cred["Etiqueta ML"]||"").trim();
-      if(!mattTool&&!etiqueta)return cleanLink;
-      try{const u=new URL(cleanLink);if(mattTool)u.searchParams.set("matt_tool",mattTool);if(etiqueta)u.searchParams.set("matt_word",etiqueta);u.searchParams.set("matt_medium","affiliates");return u.toString();}catch(e){return cleanLink;}
+      try{const u=new URL(cleanLink);for(const k of [...u.searchParams.keys()])if(/^matt_/i.test(k))u.searchParams.delete(k);return u.toString();}catch(e){return cleanLink;}
     }
     // Amazon: tag — usa especificamente o ID de Associado (nao o primeiro campo preenchido),
     // pra nao acabar colando Access Key/Secret Key no parametro tag por engano
@@ -10062,7 +10070,20 @@ function gerarCode(){
 
 // Encurta link: Elite/Premium → short link próprio com rastreamento
 //               Starter/Pro    → is.gd sem rastreamento (fallback)
+// REVISÃO 169 — Mercado Livre NUNCA passa por encurtador (nem /r/ próprio, nem
+// is.gd). Termos do Programa de Afiliados do ML, cláusula 1.8: o afiliado "não
+// poderá utilizar qualquer serviço de corte 'shorteners', edição ou modificação
+// dos Links Especiais". MEDIDO em 08/12: os 1.109 links de ML já gerados pela
+// plataforma tinham passado pelo /r/. Trava aqui, no único ponto por onde todo
+// encurtamento do painel passa (mlEncurtarLink e encurtarLinkFinal).
+function ehLinkMercadoLivre(url){
+  try{
+    const h=new URL(url,window.location.origin).hostname.replace(/^www\./,"").toLowerCase();
+    return h==="meli.la"||/(^|\.)mercadoli(vre|bre)\./.test(h);
+  }catch(e){return false;}
+}
 async function mlEncurtarLink(longUrl, postRef, og){
+  if(ehLinkMercadoLivre(longUrl))return longUrl;
   // Elite/Premium: grava no banco e retorna /r/{code}
   if(planTemRastreamento()&&SB&&CURRENT_USER?.id){
     try{
@@ -10190,6 +10211,12 @@ async function lrGerar(){
       // link nenhum, porque nem o link com matt_* renderia comissão.
       if(nativo&&nativo.motivo==="ml_item_recusado"){
         lrMsg("r",'<span><strong>❌ O Mercado Livre não gera link de afiliado para este produto.</strong><br>O anúncio provavelmente está <strong>indisponível</strong> (pausado, esgotado ou encerrado) ou fora do programa de afiliados — divulgar esse link não daria comissão.<br><strong>Nenhum link foi gerado — escolha outro produto pra divulgar.</strong></span>');
+        return;
+      }
+      // REVISÃO 169 — ML sem link oficial: não entrega link montado à mão nem
+      // encurtado (cláusula 1.8 dos termos do ML — o ML recusa a comissão).
+      if(loja==="Mercado Livre"){
+        lrMsg("r",'<span><strong>❌ Não consegui gerar o link oficial do Mercado Livre (meli.la).</strong><br>O ML só paga comissão pelo link que ele mesmo gera — link encurtado ou montado à mão tem a comissão recusada. Confira o <strong>cookie</strong> e a <strong>Etiqueta ML</strong> em <a href="#" onclick="go(\'config-afiliados\');return false" style="color:var(--volt-tx);font-weight:700">Config Afiliados</a> e tente de novo.</span>');
         return;
       }
     }
@@ -11682,6 +11709,11 @@ function prPreencherStep2(){
   }
   const _elAfil=document.getElementById("prLinkAfil");
   if(_elAfil)_elAfil.value=PR.linkAfil||"";
+  // REVISÃO 169 — ML sem o meli.la oficial: o link no campo NÃO tem a sua
+  // comissão (não montamos mais matt_* à mão — cláusula 1.8 dos termos do ML).
+  if(PR.loja==="Mercado Livre"&&!PR.shortLinkNativo){
+    toast("Mercado Livre: o link oficial (meli.la) não foi gerado — este link sai SEM a sua comissão. Confira o cookie e a Etiqueta ML em Config Afiliados.","⚠️");
+  }
   // Shopee: o short_link que a API oficial devolve (s.shopee.com.br/xxxxx) fica
   // como está — não passa pelo encurtador próprio (megalinksbr.com.br/r/xxx).
   // Mercado Livre: idem quando o backend conseguiu gerar o link NATIVO pelo
