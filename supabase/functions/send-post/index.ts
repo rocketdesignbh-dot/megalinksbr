@@ -1,3 +1,10 @@
+// Mega Links BR · Edge Function "send-post" v72 — falha de infraestrutura nao anda o cursor (08/12)
+// v72: na queda do WhatsApp de 01/12 a 08/12 (wa-engine sem sessao), cada rodada
+//      falhava e, depois de 3 falhas (P125/v24), o cursor andava sem postar —
+//      6 grupos com Loop desligado chegaram ao fim da lista e ficaram mudos.
+//      Agora, quando a falha e de infraestrutura (sem instancia conectada,
+//      sessao caida, conexao vinculada desconectada), o cursor fica parado
+//      sempre. Falha que pode ser do produto continua com a regra da v24.
 // Mega Links BR · Edge Function "send-post" v71 — Mercado Livre so com link oficial meli.la (08/12)
 // v71: termos do Programa de Afiliados do ML, clausula 1.8: "nao podera utilizar
 //      qualquer servico de corte 'shorteners', edicao ou modificacao dos Links
@@ -1171,6 +1178,9 @@ Deno.serve(async (req: Request) => {
     }
     let groupSent = 0, groupFailed = 0;
     const falhas: string[] = [];
+    // v72: falha que nao e do produto (sem conexao, sessao caida, conexao
+    // vinculada desconectada). Nesse caso o cursor nunca avanca — ver P125 abaixo.
+    let falhaDeInfra = false;
 
     if (ENGINE_URL) {
       // MULTI-CONEXÃO (03/09). Até aqui isto era `.maybeSingle()` sem limite:
@@ -1192,12 +1202,14 @@ Deno.serve(async (req: Request) => {
       if (!instance) {
         falhas.push("WhatsApp: nenhuma instância conectada — repareie o aparelho");
         groupFailed++;
+        falhaDeInfra = true;
       } else {
         const phoneClean = instance.phone.replace(/\D/g, "");
         let sessaoMorta = false;
 
         const derrubarInstancia = async (detalhe: string) => {
           sessaoMorta = true;
+          falhaDeInfra = true;
           await sb.from("whatsapp_instances")
             .update({ status: "disconnected", idle_since: now.toISOString(), disconnect_requested_at: now.toISOString() })
             .eq("id", instance.id);
@@ -1224,6 +1236,7 @@ Deno.serve(async (req: Request) => {
             if (outraConexao.status !== "connected") {
               falhas.push(`${rotulo}: a conexão vinculada (${outraConexao.phone}) está desconectada`);
               groupFailed++;
+              falhaDeInfra = true;
               continue;
             }
             const telOutra = outraConexao.phone.replace(/\D/g, "");
@@ -1364,6 +1377,11 @@ Deno.serve(async (req: Request) => {
       } else {
         console.log(`[P125] grupo=${group.id} ja falhou ${consecutivas}x seguidas — voltando ao intervalo normal`);
       }
+      // v72: falha de infraestrutura nunca consome produto, nem depois das 3
+      // tentativas. MEDIDO em 08/12: na queda do WhatsApp (01/12 a 08/12) o
+      // cursor andou a cada rodada falhada e 6 grupos com Loop desligado
+      // chegaram ao fim da lista sem postar nada.
+      if (falhaDeInfra) cursorFinal = group.cursor_index ?? 0;
     }
     // v22/v29: "Excluir automaticamente após postar" (niche_groups.delete_after_post).
     // So apaga em post que de fato saiu (groupSent>0) -- falha em todos os canais
