@@ -29,7 +29,7 @@
  */
 
 const express = require('express');
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion } = require('@whiskeysockets/baileys');
 const QRCode = require('qrcode');
 const axios = require('axios');
 const dotenv = require('dotenv');
@@ -210,6 +210,30 @@ const SESSIONS = new Map(); // sessionId -> { status, qr, socket, phoneNumber, .
 const RECONNECT_ATTEMPTS = new Map(); // sessionId -> { count, lastAttempt }
 const MANUAL_DISCONNECTS = new Set(); // sessionIds desconectados manualmente — nunca reconectar
 const MAX_RECONNECT_ATTEMPTS = 50;
+// 08/12 — depois das tentativas rápidas, a sessão NÃO é abandonada: segue com
+// uma tentativa a cada RETRY_LENTO_MS enquanto a credencial existir em disco
+// (logout de verdade apaga a pasta e encerra; desconexão manual também).
+const RETRY_LENTO_MS = 10 * 60 * 1000;
+const RETRY_LENTO = new Set(); // sessionIds em modo de tentativa lenta
+function agendarRetentativaLenta(sessionId, authPath, phoneNumber) {
+    setTimeout(async () => {
+        if (MANUAL_DISCONNECTS.has(sessionId)) { RETRY_LENTO.delete(sessionId); return; }
+        if (SESSIONS.get(sessionId)?.status === 'paired') { RETRY_LENTO.delete(sessionId); return; }
+        const temCred = await fs.pathExists(path.join(authPath, 'creds.json')).catch(() => false);
+        if (!temCred) {
+            console.log(`[RECONECT-LENTO] Sessão ${sessionId} sem credencial em disco — encerrando tentativas.`);
+            RETRY_LENTO.delete(sessionId);
+            return;
+        }
+        console.log(`[RECONECT-LENTO] Sessão ${sessionId} — nova tentativa`);
+        try {
+            await connectSession(sessionId, authPath, phoneNumber, true);
+        } catch (e) {
+            console.error(`[RECONECT-LENTO] Falha sessão ${sessionId}:`, e.message);
+            agendarRetentativaLenta(sessionId, authPath, phoneNumber);
+        }
+    }, RETRY_LENTO_MS);
+}
 const BASE_RECONNECT_DELAY = 3000; // 3s inicial, dobra até ~49s
 
 // Gera variantes de um número BR (com e sem o 9º dígito extra do celular)
@@ -330,12 +354,34 @@ function donoAutorizado(req, telefone) {
  * @param {string|null} phoneNumber  Número esperado (null se novo par)
  * @param {boolean} isReconnect  Se é reconexão automática
  */
+// ── Versão do WhatsApp Web anunciada no handshake (08/12, queda de 01/12) ──
+// MEDIDO: em 01/12 ~00:15 UTC o WhatsApp passou a recusar a versão que o
+// `fetchLatestBaileysVersion()` devolve (um número fixo no repositório do
+// Baileys, que fica para trás quando o WhatsApp sobe o mínimo). Toda conexão
+// caía com 405 (client_too_old) e as 5 sessões ficaram 7 dias fora — a
+// credencial era válida, ninguém precisava ler QR. Mesmo defeito relatado em
+// openclaw#209690, talon#355, hermes-agent#73700.
+// Agora pergunta primeiro ao próprio WhatsApp (client_revision em
+// web.whatsapp.com/sw.js, função que o Baileys já exporta) e só cai no número
+// do Baileys se a leitura ao vivo falhar.
+async function versaoWhatsAppWeb() {
+    try {
+        const vivo = await fetchLatestWaWebVersion({ timeout: 10000, headers: { 'User-Agent': 'Mozilla/5.0' } });
+        if (vivo?.isLatest && Array.isArray(vivo.version)) return { version: vivo.version, fonte: 'web.whatsapp.com' };
+        console.warn(`[VERSAO] Leitura ao vivo falhou (${vivo?.error?.message || 'sem detalhe'}) — usando a do Baileys`);
+    } catch (e) {
+        console.warn(`[VERSAO] Leitura ao vivo falhou (${e.message}) — usando a do Baileys`);
+    }
+    const { version } = await fetchLatestBaileysVersion();
+    return { version, fonte: 'baileys' };
+}
+
 async function connectSession(sessionId, authPath, phoneNumber = null, isReconnect = false) {
     const { state, saveCreds } = await useMultiFileAuthState(authPath);
-    const { version } = await fetchLatestBaileysVersion();
+    const { version, fonte } = await versaoWhatsAppWeb();
 
     const label = isReconnect ? 'RECONECT' : 'PAIR';
-    console.log(`[${label}] Sessão ${sessionId} — Baileys ${version.join('.')}${phoneNumber ? ' · phone ' + phoneNumber : ''}`);
+    console.log(`[${label}] Sessão ${sessionId} — WA Web ${version.join('.')} (${fonte})${phoneNumber ? ' · phone ' + phoneNumber : ''}`);
 
     const socket = makeWASocket({
         version,
@@ -443,6 +489,7 @@ async function connectSession(sessionId, authPath, phoneNumber = null, isReconne
 
             // Reset reconexão — sessão está saudável
             RECONNECT_ATTEMPTS.delete(sessionId);
+            RETRY_LENTO.delete(sessionId);
 
             // Avisa o Supabase IMEDIATAMENTE que esta sessão está viva.
             // Sem isso, um pareamento novo só seria reconhecido no próximo ciclo
@@ -525,11 +572,24 @@ async function connectSession(sessionId, authPath, phoneNumber = null, isReconne
 
             // ── Reconexão automática para qualquer outro motivo ──
             const attempts = RECONNECT_ATTEMPTS.get(sessionId) || { count: 0, lastAttempt: 0 };
+            // 08/12: modo lento já ativo — uma tentativa a cada RETRY_LENTO_MS,
+            // sem voltar às 50 rápidas.
+            if (RETRY_LENTO.has(sessionId)) {
+                const s = SESSIONS.get(sessionId);
+                if (s) s.status = 'disconnected';
+                agendarRetentativaLenta(sessionId, authPath, phoneNumber || s?.phoneNumber);
+                return;
+            }
             if (attempts.count >= MAX_RECONNECT_ATTEMPTS) {
-                console.log(`[RECONECT] Sessão ${sessionId} atingiu máximo de ${MAX_RECONNECT_ATTEMPTS} tentativas. Parando.`);
+                // 08/12: antes PARAVA aqui para sempre — foi isso que deixou as
+                // sessões 7 dias fora depois de 01/12, com credencial válida,
+                // até o container reiniciar. Agora passa ao modo lento.
+                console.log(`[RECONECT] Sessão ${sessionId} atingiu ${MAX_RECONNECT_ATTEMPTS} tentativas rápidas — segue tentando a cada ${Math.round(RETRY_LENTO_MS / 60000)} min enquanto houver credencial salva.`);
                 const s = SESSIONS.get(sessionId);
                 if (s) s.status = 'disconnected';
                 RECONNECT_ATTEMPTS.delete(sessionId);
+                RETRY_LENTO.add(sessionId);
+                agendarRetentativaLenta(sessionId, authPath, phoneNumber || s?.phoneNumber);
                 return;
             }
 
