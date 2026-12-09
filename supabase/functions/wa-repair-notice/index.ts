@@ -170,7 +170,10 @@ Deno.serve(async (req: Request) => {
       // 200 nao basta: o engine ja devolveu 200 sobre mensagem nao entregue.
       if (!r.ok || !d?.messageId) {
         falhas++;
-        detalhes.push(`X ${quem} — ${String(d?.error ?? `http_${r.status}`).slice(0, 40)}; tenta de novo na proxima`);
+        // 08/12: o `detalhe` do engine (etapa e resposta do WhatsApp) vai junto —
+        // cortado em 40 chars so dizia "bad-request" e nao dava para diagnosticar.
+        const det = d?.detalhe ? ` | ${JSON.stringify(d.detalhe).slice(0, 1200)}` : "";
+        detalhes.push(`X ${quem} — ${String(d?.error ?? `http_${r.status}`).slice(0, 40)}${det}; tenta de novo na proxima`);
         continue;
       }
       // So carimba com prova de entrega. Sem isso, uma falha viraria "avisado"
