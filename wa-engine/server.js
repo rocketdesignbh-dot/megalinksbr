@@ -1027,7 +1027,20 @@ app.post('/send-message', verifyToken, resolverDono, async (req, res) => {
         res.json({ ok: true, message: 'Message sent', jid, messageId });
     } catch (error) {
         console.error('[SEND] Erro:', error);
-        res.status(500).json({ error: error.message });
+        // 08/12 — DIAGNOSTICO: toda mensagem direta passou a voltar "bad-request"
+        // (grupos seguem funcionando). O Boom do Baileys traz em `data` o no da
+        // resposta do WhatsApp (xmlns do iq: usync, encrypt...) — e isso que diz
+        // em que etapa o servidor recusou. `error` fica igual para quem ja le.
+        let dados = null;
+        try { dados = JSON.stringify(error?.data ?? null, (k, v) => (v && v.type === 'Buffer') ? '[buffer]' : v).slice(0, 600); } catch { dados = String(error?.data).slice(0, 600); }
+        res.status(500).json({
+            error: error.message,
+            detalhe: {
+                statusCode: error?.output?.statusCode ?? null,
+                dados,
+                pilha: String(error?.stack || '').split('\n').slice(0, 6).join(' | ').slice(0, 600),
+            },
+        });
     }
 });
 
